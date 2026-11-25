@@ -163,6 +163,9 @@ class SensorTable:
     dropped_columns: list[str]
     timestamps_s: np.ndarray | None = None  # relative to the first CSV reading
     first_timestamp_local: str | None = None  # original string; timezone unknown
+    # Set when rows were dropped to make Date/Time strictly increasing; see
+    # ``load_sensor_table(on_non_increasing="drop")``.
+    timestamp_repair: dict | None = None
 
     def column(self, name: str) -> np.ndarray:
         return self.values[:, self.columns.index(name)]
@@ -171,13 +174,24 @@ class SensorTable:
         return self.values.shape[0]
 
 
-def load_sensor_table(path: str | Path) -> SensorTable:
+def load_sensor_table(path: str | Path, on_non_increasing: str = "raise") -> SensorTable:
     """Read a sensor CSV, keeping numeric signal columns only.
 
     Header names are stripped of whitespace. Bookkeeping columns (Date, Time,
     Remarks, Part No) and any column that is not fully numeric are dropped and
     reported in ``dropped_columns``.
+
+    Some Intel CSVs repeat a Date/Time reading (the logger writes two rows in
+    the same millisecond, usually with different values) or, rarely, contain a
+    reading earlier than the one before it. With ``on_non_increasing="raise"``
+    (the default) such a file is an error. With ``"drop"`` every row whose
+    reading is not strictly later than the last kept row is dropped, keeping the
+    first row of each repeated reading and file order otherwise, and the counts
+    are reported in ``timestamp_repair``. Rows are never reordered or
+    interpolated.
     """
+    if on_non_increasing not in ("raise", "drop"):
+        raise ValueError("on_non_increasing must be 'raise' or 'drop'")
     with open(path, newline="", encoding="utf-8-sig") as f:
         reader = csv.reader(f)
         header = [h.strip() for h in next(reader)]
@@ -199,6 +213,7 @@ def load_sensor_table(path: str | Path) -> SensorTable:
         values = values.reshape(0, len(keep_idx))
     timestamps = None
     first_timestamp_local = None
+    timestamp_repair = None
     if "Date" in header and "Time" in header and rows:
         date_i, time_i = header.index("Date"), header.index("Time")
         first_timestamp_local = f"{rows[0][date_i]} {rows[0][time_i]}"
@@ -211,11 +226,32 @@ def load_sensor_table(path: str | Path) -> SensorTable:
             dtype=np.float64,
         )
         if np.any(np.diff(timestamps) <= 0):
-            raise ValueError(f"non-increasing Date/Time readings in {path}")
+            if on_non_increasing == "raise":
+                raise ValueError(f"non-increasing Date/Time readings in {path}")
+            keep = np.ones(len(timestamps), dtype=bool)
+            last, repeated, backwards = timestamps[0], 0, 0
+            for i in range(1, len(timestamps)):
+                if timestamps[i] > last:
+                    last = timestamps[i]
+                    continue
+                keep[i] = False
+                if timestamps[i] == last:
+                    repeated += 1
+                else:
+                    backwards += 1
+            timestamp_repair = {
+                "policy": "drop_rows_not_strictly_later_than_last_kept",
+                "rows_in": int(len(timestamps)),
+                "rows_dropped_repeated_time": repeated,
+                "rows_dropped_earlier_time": backwards,
+                "rows_out": int(keep.sum()),
+            }
+            timestamps, values = timestamps[keep], values[keep]
     return SensorTable(
         columns=keep_names,
         values=values,
         dropped_columns=dropped,
         timestamps_s=timestamps,
         first_timestamp_local=first_timestamp_local,
+        timestamp_repair=timestamp_repair,
     )

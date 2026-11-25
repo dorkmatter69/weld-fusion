@@ -15,6 +15,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+track = ["mlflow>=2.14"]
 dev = ["pytest>=7"]
 sim = ["mujoco", "pyads"]
 research = ["torch>=2.2", "sentence-transformers[image,audio,video]>=6.1", "scikit-learn>=1.4"]

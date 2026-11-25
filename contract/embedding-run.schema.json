@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://weldops.example/schemas/embedding-run.v2.json",
+  "title": "Embedding or feature run",
+  "description": "One frozen encoder (or one hand-made feature set) applied to one window index. Rows of the run's table are keyed (window_id, embedding_run_id) and carry no split column (docs/DATA_CONTRACT.md section 5).",
+  "type": "object",
+  "required": [
+    "embedding_run_id",
+    "kind",
+    "modality",
+    "window_spec_id",
+    "window_index_sha256",
+    "preprocessing",
+    "dim",
+    "dtype",
+    "frozen",
+    "code_commit",
+    "created"
+  ],
+  "properties": {
+    "embedding_run_id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "embedding",
+        "feature_set"
+      ]
+    },
+    "modality": {
+      "enum": [
+        "sensors",
+        "video",
+        "audio"
+      ]
+    },
+    "encoder": {
+      "type": "string",
+      "description": "e.g. videomae-base, vjepa2-vitl, beats-iter3; omitted for feature sets"
+    },
+    "feature_set_id": {
+      "type": "string",
+      "description": "e.g. electrical-stats-v1, audio-stft-v1"
+    },
+    "checkpoint": {
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "window_spec_id": {
+      "type": "string"
+    },
+    "window_index_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "preprocessing": {
+      "type": "object"
+    },
+    "pooling": {
+      "type": "string"
+    },
+    "dim": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "dtype": {
+      "enum": [
+        "float16",
+        "float32"
+      ]
+    },
+    "frozen": {
+      "const": true
+    },
+    "code_commit": {
+      "type": "string"
+    },
+    "compute": {
+      "enum": [
+        "mac",
+        "modal"
+      ]
+    },
+    "created": {
+      "type": "string"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "embedding"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "encoder",
+          "checkpoint",
+          "pooling"
+        ]
+      },
+      "else": {
+        "required": [
+          "feature_set_id"
+        ]
+      }
+    }
+  ]
+}

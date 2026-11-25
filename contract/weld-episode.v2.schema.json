@@ -1,0 +1,366 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://weldops.example/schemas/weld-episode.v2.json",
+  "title": "WeldEpisode v2",
+  "description": "One physical weld recording. Identity comes from source.source_key only; splits, clock maps, windows and annotations live in other tables (docs/DATA_CONTRACT.md section 1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "episode_id",
+    "source",
+    "process",
+    "recipe",
+    "labels",
+    "files",
+    "provenance",
+    "timeline_refs"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "2.0.0"
+    },
+    "episode_id": {
+      "type": "string",
+      "pattern": "^intel-.+-[0-9a-f]{12}$"
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "kind",
+        "dataset",
+        "source_key",
+        "session_id",
+        "sample_stem",
+        "use"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "recorded",
+            "simulation"
+          ]
+        },
+        "dataset": {
+          "type": "string"
+        },
+        "source_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sample_stem": {
+          "type": "string",
+          "minLength": 1
+        },
+        "use": {
+          "const": "research"
+        }
+      }
+    },
+    "process": {
+      "type": "object",
+      "required": [
+        "weld_type",
+        "steel_type",
+        "thickness_mm"
+      ],
+      "properties": {
+        "weld_type": {
+          "type": "string"
+        },
+        "steel_type": {
+          "type": "string"
+        },
+        "thickness_mm": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "recipe": {
+      "type": "object",
+      "required": [
+        "recipe_id",
+        "current_a",
+        "voltage_v",
+        "gas_bar",
+        "robot_speed_cpm"
+      ],
+      "properties": {
+        "recipe_id": {
+          "type": "string",
+          "pattern": "^recipe-[0-9a-f]{10}$"
+        },
+        "current_a": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "voltage_v": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gas_bar": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "robot_speed_cpm": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "label_level",
+        "label_source"
+      ],
+      "properties": {
+        "category": {
+          "type": "string"
+        },
+        "label_level": {
+          "const": "weld"
+        },
+        "label_source": {
+          "type": "string"
+        }
+      }
+    },
+    "files": {
+      "type": "object",
+      "required": [
+        "sensors",
+        "video",
+        "audio",
+        "post_weld_images"
+      ],
+      "properties": {
+        "sensors": {
+          "type": "object",
+          "required": [
+            "path",
+            "uri",
+            "sha256",
+            "bytes"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "uri": {
+              "type": "string"
+            },
+            "sha256": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bytes": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        },
+        "video": {
+          "type": "object",
+          "required": [
+            "path",
+            "uri",
+            "sha256",
+            "bytes"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "uri": {
+              "type": "string"
+            },
+            "sha256": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bytes": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        },
+        "audio": {
+          "type": "object",
+          "required": [
+            "path",
+            "uri",
+            "sha256",
+            "bytes"
+          ],
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "uri": {
+              "type": "string"
+            },
+            "sha256": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bytes": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        },
+        "post_weld_images": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "uri",
+              "sha256",
+              "bytes"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "uri": {
+                "type": "string"
+              },
+              "sha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "manifest_sha256",
+        "exporter",
+        "created"
+      ],
+      "properties": {
+        "manifest_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "inventory_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exporter": {
+          "type": "string"
+        },
+        "code_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created": {
+          "type": "string"
+        }
+      }
+    },
+    "timeline_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "timeline_id",
+          "uri",
+          "sha256",
+          "status"
+        ],
+        "properties": {
+          "timeline_id": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "status": {
+            "enum": [
+              "candidate",
+              "partial",
+              "rejected",
+              "approved"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://weldops.example/schemas/split-assignment.v2.json",
+  "title": "SplitAssignment row",
+  "description": "Which split an episode is in for one protocol and seed. Under protocol 'session' every episode of a session has the same split.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol",
+    "seed",
+    "reference_only",
+    "session_id",
+    "episode_id",
+    "split",
+    "split_version",
+    "manifest_sha256"
+  ],
+  "properties": {
+    "protocol": {
+      "enum": [
+        "paper",
+        "session"
+      ]
+    },
+    "seed": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "reference_only": {
+      "type": "boolean"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "episode_id": {
+      "type": "string"
+    },
+    "split": {
+      "enum": [
+        "TRAIN",
+        "VALIDATION",
+        "TEST"
+      ]
+    },
+    "split_version": {
+      "type": "string"
+    },
+    "manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "protocol": {
+            "const": "paper"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "seed": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "seed": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  ]
+}
