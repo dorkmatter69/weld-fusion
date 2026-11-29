@@ -32,9 +32,9 @@ from .align import CURRENT_COLUMN, VOLTAGE_COLUMN, audio_rms_envelope, scan_vide
 from .dataset import load_sensor_table
 
 CLOCK_MAP_VERSION = "1.0.0"  # file format; unchanged (strike_s is an added boundary field)
-# 1.1.0: an arc strike (short burst, quiet gap, then the sustained arc) is split off
-# in every stream and arc-on is anchored on the sustained arc. See detect_boundaries.
-METHOD_VERSION = "clocksync-1.1.0"
+# 1.1.0: an arc strike (short burst, quiet gap, then the sustained arc) is found in
+# every stream and arc-on is anchored on the first ignition. See detect_boundaries.
+METHOD_VERSION = "clocksync-1.1.1"  # 1.1.1: odd smoothing kernel (see _smooth)
 # Dataset-level hypothesis from 15 local welds: AVIs labelled 31 fps were captured
 # at ~30 fps (video/sensor arc-duration ratio 0.964-0.970 vs 30/31 = 0.968).
 ASSUMED_CAPTURE_FPS = 30.0
@@ -85,9 +85,15 @@ def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
 
 
 def _smooth(x: np.ndarray, samples: int) -> np.ndarray:
-    """Centred moving mean; edges use the available samples."""
+    """Centred moving mean; edges use the available samples.
+
+    The kernel is forced to an odd length: an even-length box in
+    ``np.convolve(..., "same")`` is off-centre by half a sample, which
+    (1.1.0) lengthened every smoothed arc by one sample and biased the
+    arc-off hold-out by about -33 ms for video and -20 ms for audio."""
     if samples <= 1:
         return x
+    samples = samples | 1
     kernel = np.ones(samples)
     return np.convolve(x, kernel, "same") / np.convolve(np.ones_like(x), kernel, "same")
 
@@ -190,7 +196,9 @@ def _sustained_start(x, t, runs, start, end, floor, plateau) -> int:
     chosen arc are skipped (a burst of at most ``STRIKE_MAX_S``, then a gap of at
     least ``STRIKE_GAP_S`` whose mean stays within ``STRIKE_QUIET_FRAC`` of the floor)."""
     quiet = floor + STRIKE_QUIET_FRAC * (plateau - floor)
-    k0 = next(i for i, r in enumerate(runs) if r[0] == start)
+    k0 = next((i for i, r in enumerate(runs) if r[0] == start), None)
+    if k0 is None:  # cannot happen today: start always comes from a run; guard refactors
+        return int(start)
     k = k0
     while k + 1 < len(runs) and runs[k + 1][1] <= end:
         (a0, a1), (b0, _) = runs[k], runs[k + 1]

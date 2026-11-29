@@ -237,7 +237,7 @@ def test_strike_weld_maps_pass_on_all_streams(tmp_path):
     # Sensor and video show strike + dark gap; audio is loud from the strike on.
     # All three anchor on the strike, so the arc-off hold-out passes on both streams.
     m = build_clock_map(make_recording(tmp_path / "w-strike", strike_s=0.55))
-    assert m["method_version"] == "clocksync-1.1.0"
+    assert m["method_version"] == clocksync.METHOD_VERSION
     s, v, a = (m["streams"][k] for k in ("sensors", "video", "audio"))
     assert s["boundaries"]["strike_s"] is not None
     assert v["boundaries"]["strike_s"] is not None
@@ -246,3 +246,15 @@ def test_strike_weld_maps_pass_on_all_streams(tmp_path):
     assert (v["status"], a["status"]) == ("candidate", "candidate"), (v["reasons"], a["reasons"])
     sustained = clocksync._mid(s["boundaries"]["sustained_arc_on_s"])
     assert sustained - clocksync._mid(s["boundaries"]["arc_on_s"]) == pytest.approx(0.55, abs=0.15)
+
+
+def test_smoothing_kernel_is_odd_so_arc_duration_is_unbiased():
+    """An even box kernel shifts np.convolve(..., "same") by half a sample, which made
+    smoothed streams report arcs one sample too long (clocksync-1.1.0)."""
+    for period, smooth in ((1 / 31, 0.2), (1 / 30, 0.2), (0.02, 0.2)):
+        t = np.arange(0, 38, period)
+        x = np.where((t >= 5.0) & (t < 25.0), 200.0, 5.0)
+        smoothed = detect_boundaries(x, t, period, smooth_s=smooth)
+        raw = detect_boundaries(x, t, period, smooth_s=0.0)
+        dur = lambda b: sum(b["arc_off_s"]) / 2 - sum(b["arc_on_s"]) / 2
+        assert abs(dur(smoothed) - dur(raw)) < 1e-9
