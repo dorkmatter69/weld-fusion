@@ -11,7 +11,7 @@
     "process": {"type": "object"},
     "recipe": {"type": "object"},
     "labels": {"type": "object"},
-    "timeline": {"type": "object", "required": ["time_basis", "clock_alignment_verified"], "properties": {"time_basis": {"type": "string"}, "clock_alignment_verified": {"type": "boolean"}}},
+    "timeline": {"type": "object", "required": ["time_basis", "clock_alignment_verified"], "properties": {"time_basis": {"type": "string"}, "clock_alignment_verified": {"type": "boolean"}, "clock_maps": {"type": "array", "items": {"type": "object", "required": ["version", "uri", "sha256", "status"], "properties": {"version": {"type": "string"}, "uri": {"type": "string"}, "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "status": {"enum": ["candidate", "rejected", "approved"]}}}}}},
     "streams": {"type": "object"},
     "telemetry": {"type": "array", "items": {"type": "object", "required": ["time_s"], "properties": {"time_s": {"type": "number", "minimum": 0}}}},
     "events": {"type": "array", "items": {"type": "object"}},

@@ -2,6 +2,7 @@
 
 Usage: python -m weldfusion.episode_export SAMPLE_DIR OUTPUT.json
        --manifest /path/to/manifest.csv --gcs-prefix gs://bucket/pilot/sample-id
+       [--clock-map MAP.json [--clock-review REVIEW.json]]
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from .clocksync import CLOCK_MAP_VERSION, clock_evidence_from_map
 from .dataset import load_sensor_table
 
 
@@ -28,8 +30,23 @@ def _manifest_record(path: Path | None, sample_id: str) -> dict:
     return matches[0]
 
 
+def _clock_map_ref(path: Path, review_path: Path | None) -> tuple[dict, bool]:
+    """Timeline reference to a clock map; verified only with a matching approval."""
+    raw = path.read_bytes()
+    clock_map = json.loads(raw)
+    review = json.loads(review_path.read_text()) if review_path else None
+    evidence = clock_evidence_from_map(clock_map, review)
+    approved = evidence["review_status"] == "approved"
+    passed = evidence["independent_holdout_passed"]
+    status = "approved" if approved else ("candidate" if passed else "rejected")
+    return ({"version": clock_map.get("clock_map_version", CLOCK_MAP_VERSION),
+             "uri": str(path), "sha256": hashlib.sha256(raw).hexdigest(),
+             "status": status}, approved)
+
+
 def export_pilot(sample_dir: str | Path, gcs_prefix: str | None = None,
-                 manifest: str | Path | None = None) -> dict:
+                 manifest: str | Path | None = None, clock_map: str | Path | None = None,
+                 clock_review: str | Path | None = None) -> dict:
     sample_dir = Path(sample_dir)
     sample_id = sample_dir.name
     csv_path = sample_dir / f"{sample_id}.csv"
@@ -63,6 +80,12 @@ def export_pilot(sample_dir: str | Path, gcs_prefix: str | None = None,
                         for k, value in zip(sensors.columns, row)})
         telemetry.append(reading)
 
+    clock_maps, verified = [], False
+    if clock_map:
+        ref_entry, verified = _clock_map_ref(Path(clock_map),
+                                             Path(clock_review) if clock_review else None)
+        clock_maps.append(ref_entry)
+
     def number(name: str):
         value = record.get(name)
         return float(value) if value else None
@@ -78,7 +101,8 @@ def export_pilot(sample_dir: str | Path, gcs_prefix: str | None = None,
                    "gas_bar": number("GAS_BAR"), "robot_speed_cpm": number("ROBOT_SPEED_CPM")},
         "labels": {"category": record.get("CATEGORY"), "split": record.get("SPLIT")},
         "timeline": {"time_basis": "sensor_first_row_elapsed_s",
-                     "clock_alignment_verified": False,
+                     "clock_alignment_verified": verified,
+                     "clock_maps": clock_maps,
                      "first_sensor_timestamp_local": sensors.first_timestamp_local,
                      "audio_video_sensor_offset_s": None,
                      "image_capture_time_verified": False},
@@ -94,8 +118,11 @@ def main(argv=None) -> int:
     parser.add_argument("output", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--gcs-prefix")
+    parser.add_argument("--clock-map", type=Path)
+    parser.add_argument("--clock-review", type=Path)
     args = parser.parse_args(argv)
-    episode = export_pilot(args.sample_dir, args.gcs_prefix, args.manifest)
+    episode = export_pilot(args.sample_dir, args.gcs_prefix, args.manifest,
+                           args.clock_map, args.clock_review)
     args.output.write_text(json.dumps(episode, indent=2))
     print(f"Wrote {len(episode['telemetry'])} readings to {args.output}")
     return 0
