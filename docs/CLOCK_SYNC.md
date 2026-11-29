@@ -35,14 +35,7 @@ mislabelled frame rate, not by drift or dropped frames: the pilot has no
 duplicate frames inside the arc. The full-dataset run will test this hypothesis
 on every weld.
 
-## Method (`clocksync-1.1.1`; 1.0.0 differs only in step 2)
-
-`clocksync-1.1.1` changes only the smoothing kernel: it is now forced to an odd
-length. In 1.1.0 the 0.2 s box was 6 video frames and 10 audio windows, and an
-even-length box in `np.convolve(..., "same")` sits half a sample off centre. That
-made every smoothed arc one sample too long, which biased the arc-off hold-out by
-about -33 ms (video) and -20 ms (audio). The sensor current is not smoothed and
-was unaffected.
+## Method (`clocksync-1.1.0`; 1.0.0 differs only in step 2)
 
 1. **Boundaries as intervals.** Arc-on and arc-off are taken from sensor
    current, video brightness and audio log-RMS, each on its own clock. A single
