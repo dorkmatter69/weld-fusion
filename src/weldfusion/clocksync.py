@@ -31,8 +31,10 @@ import soundfile as sf
 from .align import CURRENT_COLUMN, VOLTAGE_COLUMN, audio_rms_envelope, scan_video
 from .dataset import load_sensor_table
 
-CLOCK_MAP_VERSION = "1.0.0"
-METHOD_VERSION = "clocksync-1.0.0"
+CLOCK_MAP_VERSION = "1.0.0"  # file format; unchanged (strike_s is an added boundary field)
+# 1.1.0: an arc strike (short burst, quiet gap, then the sustained arc) is split off
+# in every stream and arc-on is anchored on the sustained arc. See detect_boundaries.
+METHOD_VERSION = "clocksync-1.1.0"
 # Dataset-level hypothesis from 15 local welds: AVIs labelled 31 fps were captured
 # at ~30 fps (video/sensor arc-duration ratio 0.964-0.970 vs 30/31 = 0.968).
 ASSUMED_CAPTURE_FPS = 30.0
@@ -43,6 +45,29 @@ AUDIO_WINDOW_S = 0.02
 SMOOTH_S = 0.2
 VIDEO_MERGE_GAP_S = 1.0  # brightness dips inside the arc last up to ~1 s
 MERGE_GAP_S = 0.5
+# Arc strike (method 1.1.0). Many welds, most Spatter ones, open with a strike: the
+# current spikes for 1-2 sensor rows and the camera sees one bright frame, then both
+# fall back near the off state for ~0.5 s before the sustained arc starts. In 1.0.0,
+# whether that gap survived each stream's merge rule and smoothing decided which
+# onset a stream reported, so arc-on disagreed by ~0.5 s between streams.
+# 1.1.0 finds the strike explicitly in every stream and anchors arc-on on the FIRST
+# IGNITION (the strike's start; the arc start when there is no strike). That is the
+# one onset all three streams can see: the microphone does not go quiet in the
+# strike gap (gas and wire-feed noise stays near arc level), so audio cannot locate
+# the sustained-arc onset, while current and unsmoothed video show the strike
+# clearly. On 96 development welds (30 Spatter) this anchor gave the best
+# three-way agreement; anchoring on the sustained arc fixed video but not audio.
+# The sustained-arc onset is still recorded as evidence.
+STRIKE_MAX_S = 0.35      # a strike burst lasts at most this long above threshold
+STRIKE_GAP_S = 0.25      # ...and is followed by at least this long below it
+STRIKE_QUIET_FRAC = 0.3  # gap mean at most this fraction of the way from floor to plateau
+STRIKE_WINDOW_S = 1.5    # the strike starts at most this long before the sustained arc
+VIDEO_STRIKE_SMOOTH_S = 0.0  # a strike is one frame: 0.2 s smoothing would erase it
+# Strike bursts are runs above this fraction of the way from floor to plateau. Current
+# and video have a true zero/dark floor, and a strike flash is often only 20-50% of
+# the arc's brightness, so 15% is used there. Audio's floor is ambient noise, so it
+# keeps the 50% arc threshold (15-30% turned that noise into false strikes).
+STRIKE_LEVEL_FRAC = {"sensors": 0.15, "video": 0.15, "audio": 0.5}
 
 
 def _sha256(path: Path) -> str:
@@ -67,33 +92,55 @@ def _smooth(x: np.ndarray, samples: int) -> np.ndarray:
     return np.convolve(x, kernel, "same") / np.convolve(np.ones_like(x), kernel, "same")
 
 
+def _levels(x: np.ndarray):
+    """(floor, plateau) or None. The plateau is the median of the upper half, which
+    is steadier than an upper percentile when the arc flickers or sags."""
+    lo, hi = np.percentile(x, [5, 95])
+    if hi - lo <= 1e-9:
+        return None
+    return float(lo), float(np.median(x[x >= (lo + hi) / 2]))
+
+
+def _onset(x, t, start: int, low: float, half: float) -> list[float]:
+    below = np.flatnonzero(x[:start] <= low)
+    on_lo = t[below[-1]] if below.size else t[0]
+    return [float(on_lo - half), float(t[start] + half)]
+
+
 def detect_boundaries(signal, times_s, period_s: float, log_scale: bool = False,
                       low_frac: float = 0.5, high_frac: float = 0.5,
-                      smooth_s: float = 0.0, merge_gap_s: float = MERGE_GAP_S) -> dict | None:
+                      smooth_s: float = 0.0, merge_gap_s: float = MERGE_GAP_S,
+                      split_strike: bool = True,
+                      strike_smooth_s: float | None = None,
+                      strike_level_frac: float | None = None) -> dict | None:
     """Arc-on and arc-off as uncertainty intervals on the stream's own clock.
 
     The arc is the longest run above the high threshold after merging gaps
     shorter than ``merge_gap_s``. Thresholds are fractions of the way from the
-    off-state floor to the arc plateau; the default is a single 50% crossing. Each boundary interval runs from the last
-    sample at or below the low threshold to the first sample at or above the
-    high threshold (reversed at arc-off), widened by half a sample period.
+    off-state floor to the arc plateau; the default is a single 50% crossing.
+    Each boundary interval runs from the last sample at or below the low
+    threshold to the first sample at or above the high threshold (reversed at
+    arc-off), widened by half a sample period plus half the smoothing.
+
+    With ``split_strike`` (method 1.1.0) arc-on is the first ignition: if a
+    strike precedes the sustained arc (see ``_sustained_start`` and
+    ``_strike_before``), arc-on is the strike's start, searched on the signal
+    smoothed over ``strike_smooth_s`` (default ``smooth_s``) with bursts above
+    ``strike_level_frac`` of the way from floor to plateau (default ``high_frac``).
     """
-    x = np.asarray(signal, dtype=np.float64)
+    raw = np.asarray(signal, dtype=np.float64)
     t = np.asarray(times_s, dtype=np.float64)
-    if x.size < 8:
+    if raw.size < 8:
         return None
     if log_scale:
-        x = np.log10(np.maximum(x, 1e-12))
-    x = _smooth(x, int(round(smooth_s / period_s)))
-    lo, hi = np.percentile(x, [5, 95])
-    if hi - lo <= 1e-9:
+        raw = np.log10(np.maximum(raw, 1e-12))
+    x = _smooth(raw, int(round(smooth_s / period_s)))
+    levels = _levels(x)
+    if levels is None:
         return None
-    # Thresholds sit between the off-state floor and the arc plateau's median,
-    # which is steadier than an upper percentile when the arc flickers or sags.
-    plateau = float(np.median(x[x >= (lo + hi) / 2]))
+    lo, plateau = levels
     low, high = lo + low_frac * (plateau - lo), lo + high_frac * (plateau - lo)
-    above = x >= high
-    runs = _runs(above)
+    runs = _runs(x >= high)
     if not runs:
         return None
     merged = [list(runs[0])]
@@ -103,19 +150,77 @@ def detect_boundaries(signal, times_s, period_s: float, log_scale: bool = False,
         else:
             merged.append([start, end])
     start, end = max(merged, key=lambda r: t[r[1]] - t[r[0]])
-    below = np.flatnonzero(x[:start] <= low)
-    after = np.flatnonzero(x[end + 1:] <= low)
-    on_lo = t[below[-1]] if below.size else t[0]
-    off_hi = t[end + 1 + after[0]] if after.size else t[-1]
     half = period_s / 2 + smooth_s / 2
+    arc_on = _onset(x, t, start, low, half)
+    sustained_on, strike = arc_on, None
+    if split_strike:
+        sustained = _sustained_start(x, t, runs, start, end, lo, plateau)
+        sustained_on = _onset(x, t, sustained, low, half)
+        ss = smooth_s if strike_smooth_s is None else strike_smooth_s
+        xs = x if ss == smooth_s else _smooth(raw, int(round(ss / period_s)))
+        s_levels = _levels(xs)
+        if s_levels is not None:
+            s_lo, s_plateau = s_levels
+            level = high_frac if strike_level_frac is None else strike_level_frac
+            s_level = s_lo + level * (s_plateau - s_lo)
+            found = _strike_before(xs, t, _runs(xs >= s_level), t[sustained],
+                                   s_lo + min(STRIKE_QUIET_FRAC, level) * (s_plateau - s_lo))
+            if found is not None:
+                i0, i1 = found
+                strike = [float(t[i0]), float(t[i1])]
+                arc_on = _onset(xs, t, i0, s_lo + min(low_frac, level) * (s_plateau - s_lo),
+                                period_s / 2 + ss / 2)
+    after = np.flatnonzero(x[end + 1:] <= low)
+    off_hi = t[end + 1 + after[0]] if after.size else t[-1]
     return {
-        "arc_on_s": [float(on_lo - half), float(t[start] + half)],
+        "arc_on_s": arc_on,
         "arc_off_s": [float(t[end] - half), float(off_hi + half)],
         "thresholds": {"floor": float(lo), "plateau": float(plateau),
                        "low": float(low), "high": float(high), "log10": log_scale,
                        "smooth_s": smooth_s},
         "runs_above_high": len(merged),
+        # evidence only: the strike burst(s) and the onset of the arc that follows them
+        "strike_s": strike,
+        "sustained_arc_on_s": sustained_on,
     }
+
+
+def _sustained_start(x, t, runs, start, end, floor, plateau) -> int:
+    """Index where the sustained arc starts: leading strike bursts merged into the
+    chosen arc are skipped (a burst of at most ``STRIKE_MAX_S``, then a gap of at
+    least ``STRIKE_GAP_S`` whose mean stays within ``STRIKE_QUIET_FRAC`` of the floor)."""
+    quiet = floor + STRIKE_QUIET_FRAC * (plateau - floor)
+    k0 = next(i for i, r in enumerate(runs) if r[0] == start)
+    k = k0
+    while k + 1 < len(runs) and runs[k + 1][1] <= end:
+        (a0, a1), (b0, _) = runs[k], runs[k + 1]
+        gap = x[a1 + 1:b0]
+        if not (t[a1] - t[a0] <= STRIKE_MAX_S and t[b0] - t[a1] >= STRIKE_GAP_S
+                and gap.size and float(gap.mean()) <= quiet
+                and t[b0] - t[runs[k0][0]] <= STRIKE_WINDOW_S):
+            break
+        k += 1
+    return int(runs[k][0])
+
+
+def _strike_before(x, t, runs, t_sustained: float, quiet: float) -> tuple[int, int] | None:
+    """(first index, last index) of the strike burst(s) before the sustained arc, or None.
+
+    Bursts are runs above threshold that start at most ``STRIKE_WINDOW_S`` before the
+    sustained arc, last at most ``STRIKE_MAX_S`` and are followed by a quiet gap
+    of at least ``STRIKE_GAP_S`` (mean within ``STRIKE_QUIET_FRAC`` of the floor).
+    """
+    bursts = []
+    for k, (a0, a1) in enumerate(runs):
+        if t[a0] < t_sustained - STRIKE_WINDOW_S or t[a1] > t_sustained - STRIKE_GAP_S:
+            continue
+        nxt = runs[k + 1][0] if k + 1 < len(runs) else len(x)
+        gap = x[a1 + 1:nxt]
+        gap_s = (t[nxt] if nxt < len(x) else t[-1]) - t[a1]
+        if (t[a1] - t[a0] <= STRIKE_MAX_S and gap_s >= STRIKE_GAP_S
+                and gap.size and float(gap.mean()) <= quiet):
+            bursts.append((int(a0), int(a1)))
+    return (bursts[0][0], bursts[-1][1]) if bursts else None
 
 
 def _mid(interval) -> float:
@@ -227,21 +332,25 @@ def build_clock_map(sample_dir: str | Path, episode_id: str | None = None,
         raise ValueError("sensor CSV has no Date/Time: no reference clock")
     ts = table.timestamps_s
     gaps = np.diff(ts)
-    sensor_b = detect_boundaries(table.column(CURRENT_COLUMN), ts, float(np.median(gaps)))
+    sensor_b = detect_boundaries(table.column(CURRENT_COLUMN), ts, float(np.median(gaps)),
+                                 strike_level_frac=STRIKE_LEVEL_FRAC["sensors"])
     voltage_b = (detect_boundaries(table.column(VOLTAGE_COLUMN), ts, float(np.median(gaps)))
                  if VOLTAGE_COLUMN in table.columns else None)
 
     video = scan_video(paths["video"])
     vt = video.frame_times_s()
     video_b = detect_boundaries(video.brightness, vt, 1 / video.fps, smooth_s=SMOOTH_S,
-                                merge_gap_s=VIDEO_MERGE_GAP_S)
+                                merge_gap_s=VIDEO_MERGE_GAP_S,
+                                strike_smooth_s=VIDEO_STRIKE_SMOOTH_S,
+                                strike_level_frac=STRIKE_LEVEL_FRAC["video"])
 
     with sf.SoundFile(paths["audio"]) as file:
         sr, n_samples = file.samplerate, len(file)
         samples = file.read(dtype="float32", always_2d=True)[:, 0]
     rms, at = audio_rms_envelope(samples, sr, AUDIO_WINDOW_S)
     at = at + AUDIO_WINDOW_S / 2
-    audio_b = detect_boundaries(rms, at, AUDIO_WINDOW_S, log_scale=True, smooth_s=SMOOTH_S)
+    audio_b = detect_boundaries(rms, at, AUDIO_WINDOW_S, log_scale=True, smooth_s=SMOOTH_S,
+                                strike_level_frac=STRIKE_LEVEL_FRAC["audio"])
 
     streams = {}
     for name, b, scale, nominal in (
@@ -435,7 +544,11 @@ def main(argv=None) -> int:
         rel = sample_dir.relative_to(args.sample_root).as_posix()
         out = args.out_dir / rel / f"{sample_dir.name}.clockmap.v{CLOCK_MAP_VERSION}.json"
         if out.exists():
-            maps.append(json.loads(out.read_text()))
+            existing = json.loads(out.read_text())
+            if existing.get("method_version") != METHOD_VERSION:
+                raise SystemExit(f"{out} was made by {existing.get('method_version')}, "
+                                 f"not {METHOD_VERSION}: write to a new OUT_DIR")
+            maps.append(existing)
             print(f"exists  {rel}")
             continue
         try:

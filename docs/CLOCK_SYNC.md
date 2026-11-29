@@ -35,7 +35,7 @@ mislabelled frame rate, not by drift or dropped frames: the pilot has no
 duplicate frames inside the arc. The full-dataset run will test this hypothesis
 on every weld.
 
-## Method (`clocksync-1.0.0`)
+## Method (`clocksync-1.1.0`; 1.0.0 differs only in step 2)
 
 1. **Boundaries as intervals.** Arc-on and arc-off are taken from sensor
    current, video brightness and audio log-RMS, each on its own clock. A single
@@ -44,13 +44,31 @@ on every weld.
    flicker doesn't split the arc. Dips shorter than 1.0 s (video) or 0.5 s
    (audio, sensor) stay inside it. Each boundary carries an
    `[earliest, latest]` interval.
-2. **Fixed rate, offset from arc-on.** The scale is set before looking at the
+2. **Arc-on is the first ignition (new in 1.1.0).** Many welds, most Spatter
+   ones, open with a strike: 1-2 current rows and one (often dim) video frame,
+   then ~0.5 s near the off state before the sustained arc. In 1.0.0, whether
+   that gap survived each stream's merge rule and smoothing decided which onset
+   a stream reported, so sensor arc-on was ~0.55 s late on most Spatter welds.
+   Now every stream looks for a strike explicitly: a burst of at most 0.35 s,
+   then at least 0.25 s whose mean stays within 30% of the floor, starting at
+   most 1.5 s before the sustained arc. Arc-on is the strike's start (or the
+   arc's start when there is none). Video is searched unsmoothed, since a strike
+   is one frame. Bursts count above 15% of the floor-to-plateau range for
+   current and video (true zero floor) and 50% for audio (noisy floor). The
+   first ignition is the anchor because it is the onset all three streams can
+   see: the microphone does not go quiet in the strike gap, so audio cannot
+   locate the sustained-arc onset. On 96 development welds (30 Spatter) the
+   Spatter arc-off pass rate went from 20% to 53% (video) and 33% to 57%
+   (audio); a sustained-arc anchor fixed video but not audio. The strike and
+   the sustained-arc onset are recorded in each stream's `boundaries` as
+   `strike_s` and `sustained_arc_on_s` (evidence only).
+3. **Fixed rate, offset from arc-on.** The scale is set before looking at the
    weld: for video it's header fps ÷ 30 (the capture-rate hypothesis above);
    for audio it's 1.0, since the sample count is exact. Only the offset is fitted.
-3. **Arc-off is the independent hold-out.** A stream map is a `candidate`
+4. **Arc-off is the independent hold-out.** A stream map is a `candidate`
    when its arc-off residual is within ±120 ms (one sensor period). Otherwise
    it's `rejected` with a stated reason.
-4. **Interior windows are optional.** Where video brightness and audio RMS
+5. **Interior windows are optional.** Where video brightness and audio RMS
    flicker correlate confidently (r ≥ 0.3, peak sharpness ≥ 1.3), the lag
    residuals are added as extra hold-outs. They're sparse. Sensor-current
    correlation with brightness or audio was tested and is unreliable at
@@ -74,7 +92,10 @@ are reported below, so those welds aren't an independent test of the settings.
 
 ## Artifact, review and fusion gate
 
-- Map files are `<stem>.clockmap.v1.0.0.json`, following `contract/clock-map.schema.json`.
+- Map files are `<stem>.clockmap.v1.0.0.json` (the file format version), following
+  `contract/clock-map.schema.json`; `method_version` names the detector. A
+  batch output folder holds one method version: 1.0.0 maps are in
+  `clockmaps-full/`, 1.1.0 maps in `clockmaps-full-v2/`.
   They're written create-only and hold the SHA-256 of every input.
   `clock_alignment_verified` is always `false` in a map.
 - `clocksync review` writes `<map>.review.json` (create-only). The review is

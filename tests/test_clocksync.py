@@ -22,32 +22,40 @@ AUDIO_START = -1.0  # FLAC starts before the camera
 
 
 def make_recording(folder: Path, header_fps=31, capture_fps=30, audio_arc_off=None,
-                   seed=0) -> Path:
-    """One weld: camera captured at ``capture_fps`` but labelled ``header_fps``."""
+                   seed=0, strike_s=None) -> Path:
+    """One weld: camera captured at ``capture_fps`` but labelled ``header_fps``.
+
+    ``strike_s`` adds an arc strike that long before the sustained arc, as on the
+    Intel Spatter welds: one current row and one dim video frame, then a dark,
+    zero-current gap. The microphone stays loud from the strike on (no quiet gap).
+    """
     rng = np.random.default_rng(seed)
     stem = folder.name
     folder.mkdir(parents=True)
     on, off = ARC
+    strike = None if strike_s is None else on - strike_s
 
     writer = cv2.VideoWriter(str(folder / f"{stem}.avi"), cv2.VideoWriter_fourcc(*"MJPG"),
                              header_fps, (64, 40))
     for n in range(int(25 * capture_fps)):
         t = n / capture_fps
         level = 10 if not on <= t <= off else rng.uniform(25, 90)  # flickering arc
+        if strike is not None and strike <= t < strike + 1 / capture_fps:
+            level = 25  # a strike flash is far dimmer than the arc
         writer.write(np.full((40, 64, 3), level, np.uint8))
     writer.release()
 
     sr = 16000
     t = AUDIO_START + np.arange(int(27 * sr)) / sr
     a_off = off if audio_arc_off is None else audio_arc_off
-    gain = np.where((t >= on) & (t <= a_off), 0.3, 0.003)
+    gain = np.where((t >= (on if strike is None else strike)) & (t <= a_off), 0.3, 0.003)
     sf.write(str(folder / f"{stem}.flac"),
              (rng.normal(0, 1, t.size) * gain).astype(np.float32), sr)
 
     start = datetime(2023, 4, 1, 5, 22, 48)
     rows, t = [], SENSOR_START
     while t < 24.5:
-        arc = on <= t <= off
+        arc = on <= t <= off or (strike is not None and strike <= t < strike + 0.1)
         stamp = start + timedelta(seconds=t - SENSOR_START)
         rows.append(f"4/1/2023,{stamp:%H:%M:%S}.{stamp.microsecond // 1000:03d},{stem},"
                     f"{0.1 if arc else 4.4},{15 if arc else 0},0.2,"
@@ -154,3 +162,87 @@ def test_rejected_map_cannot_be_approved(tmp_path):
     clocksync.write_create_only(path, m)
     with pytest.raises(ValueError, match="hold-out"):
         write_review(path, "reviewer", "approved")
+
+
+# ---- arc strike (method 1.1.0) ------------------------------------------------
+
+def strike_trace(dt, strike=True, gap_level=0.0, arc_level=150.0, seed=0):
+    """Off, [strike burst at 5.0-5.1 s, gap], sustained arc 5.6-25 s, off."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(0, 30, dt)
+    x = np.where((t >= 5.6) & (t < 25), arc_level + rng.normal(0, 10, t.size), 0.0)
+    if strike:
+        x[(t >= 5.0) & (t < 5.1)] = arc_level * 1.4
+        x[(t >= 5.1) & (t < 5.6)] = gap_level
+    return t, x
+
+
+@pytest.mark.parametrize("merge_gap_s", [0.5, 1.0])
+def test_strike_anchors_arc_on_at_first_ignition_whatever_the_merge_rule(merge_gap_s):
+    # 1.0.0 reported the strike or the sustained arc depending on whether the 0.5 s
+    # gap was shorter than the stream's merge gap; 1.1.0 reports the same onset.
+    t, x = strike_trace(0.108)
+    old = detect_boundaries(x, t, 0.108, merge_gap_s=merge_gap_s, split_strike=False)
+    b = detect_boundaries(x, t, 0.108, merge_gap_s=merge_gap_s)
+    assert b["arc_on_s"][0] < 5.0 < b["arc_on_s"][1]
+    assert b["strike_s"] == pytest.approx([5.0, 5.0], abs=0.11)
+    assert b["sustained_arc_on_s"][0] < 5.6 < b["sustained_arc_on_s"][1]
+    assert b["arc_off_s"][0] < 25 < b["arc_off_s"][1]
+    on = 5.0 if merge_gap_s == 1.0 else 5.6
+    assert old["arc_on_s"][0] < on < old["arc_on_s"][1]
+
+
+def test_normal_arc_has_no_strike():
+    t, x = strike_trace(0.108, strike=False)
+    b = detect_boundaries(x, t, 0.108)
+    assert b["strike_s"] is None
+    assert b["arc_on_s"] == b["sustained_arc_on_s"]
+    assert b["arc_on_s"][0] < 5.6 < b["arc_on_s"][1]
+    assert b == {**detect_boundaries(x, t, 0.108, split_strike=False),
+                 "strike_s": None, "sustained_arc_on_s": b["arc_on_s"]}
+
+
+def test_dim_single_frame_strike_found_on_unsmoothed_video():
+    t, x = strike_trace(1 / 30, arc_level=60.0)
+    x[(t >= 5.0) & (t < 5.1)] = 0
+    x[np.argmin(np.abs(t - 5.03))] = 15.0  # one frame at 25% of the arc's brightness
+    smoothed = detect_boundaries(x, t, 1 / 30, smooth_s=0.2, merge_gap_s=1.0)
+    assert smoothed["strike_s"] is None  # the 0.2 s smoothing erases it
+    b = detect_boundaries(x, t, 1 / 30, smooth_s=0.2, merge_gap_s=1.0,
+                          strike_smooth_s=clocksync.VIDEO_STRIKE_SMOOTH_S,
+                          strike_level_frac=clocksync.STRIKE_LEVEL_FRAC["video"])
+    assert b["strike_s"] == pytest.approx([5.03, 5.03], abs=0.02)
+    assert b["arc_on_s"][0] < 5.03 < b["arc_on_s"][1]
+
+
+def test_strike_needs_a_quiet_gap():
+    # a gap that stays near arc level (e.g. audio: gas and wire noise) is not a strike
+    # gap; arc-on then falls at the first ignition anyway
+    t, x = strike_trace(0.02, gap_level=110.0)
+    b = detect_boundaries(x, t, 0.02)
+    assert b["strike_s"] is None
+    assert b["arc_on_s"][0] < 5.0 < b["arc_on_s"][1]
+
+
+def test_dips_inside_the_arc_and_distant_blips_are_not_strikes():
+    t, x = strike_trace(0.108, strike=False)
+    x[(t >= 3.0) & (t < 3.1)] = 200.0  # blip 2.6 s before the arc: outside the window
+    x[(t >= 12.0) & (t < 12.4)] = 0.0  # current dropout inside the arc
+    b = detect_boundaries(x, t, 0.108)
+    assert b["strike_s"] is None
+    assert b["arc_on_s"][0] < 5.6 < b["arc_on_s"][1]
+
+
+def test_strike_weld_maps_pass_on_all_streams(tmp_path):
+    # Sensor and video show strike + dark gap; audio is loud from the strike on.
+    # All three anchor on the strike, so the arc-off hold-out passes on both streams.
+    m = build_clock_map(make_recording(tmp_path / "w-strike", strike_s=0.55))
+    assert m["method_version"] == "clocksync-1.1.0"
+    s, v, a = (m["streams"][k] for k in ("sensors", "video", "audio"))
+    assert s["boundaries"]["strike_s"] is not None
+    assert v["boundaries"]["strike_s"] is not None
+    assert v["offset_s"] == pytest.approx(-SENSOR_START, abs=0.12)
+    assert a["offset_s"] == pytest.approx(AUDIO_START - SENSOR_START, abs=0.12)
+    assert (v["status"], a["status"]) == ("candidate", "candidate"), (v["reasons"], a["reasons"])
+    sustained = clocksync._mid(s["boundaries"]["sustained_arc_on_s"])
+    assert sustained - clocksync._mid(s["boundaries"]["arc_on_s"]) == pytest.approx(0.55, abs=0.15)

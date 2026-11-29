@@ -2,12 +2,14 @@
 
     .venv/bin/modal run scripts/modal_clocksync_batch.py --limit 4     # smoke test
     .venv/bin/modal run scripts/modal_clocksync_batch.py --shards 16   # everything not yet mapped
+    .venv/bin/modal run scripts/modal_clocksync_batch.py --out-name clockmaps-full-v2 --shards 16
 
 Signs GET URLs for each weld's AVI, FLAC and CSV under
 gs://<weldops-data>/staged/intel-welding/ (signer: read-only, that prefix) and
 sends them on the Sandbox's stdin, never in env, args or logs. Clock maps are
-written create-only to ~/weldops-private/intel/clockmaps-full/, followed by
-summary.json. No media or derived data is uploaded.
+written create-only to ~/weldops-private/intel/<out-name>/ (default clockmaps-full),
+followed by summary.json. A folder holds one method version only: the run stops if
+it finds maps there from another one. No media or derived data is uploaded.
 """
 
 import csv
@@ -23,9 +25,11 @@ import modal_audio_baseline as base
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from weldfusion.clocksync import CLOCK_MAP_VERSION, summarize, write_create_only  # noqa: E402
+from weldfusion.clocksync import (  # noqa: E402
+    CLOCK_MAP_VERSION, METHOD_VERSION, summarize, write_create_only)
 
-OUT = Path.home() / "weldops-private" / "intel" / "clockmaps-full"
+PRIVATE = Path.home() / "weldops-private" / "intel"
+OUT = PRIVATE / "clockmaps-full"  # set from --out-name in main()
 
 app = modal.App("weldops-intel-clocksync")
 image = (
@@ -81,7 +85,14 @@ def run_shard(index, jobs, lock, counts):
 
 
 @app.local_entrypoint()
-def main(limit: int = 0, shards: int = 1):
+def main(limit: int = 0, shards: int = 1, out_name: str = "clockmaps-full"):
+    global OUT
+    OUT = PRIVATE / out_name
+    other = {json.loads(p.read_text()).get("method_version")
+             for p in OUT.glob("**/*.clockmap.v*.json")} - {METHOD_VERSION}
+    if other:
+        raise SystemExit("{} holds maps from {}; this code is {}. Use a new --out-name.".format(
+            OUT, sorted(map(str, other)), METHOD_VERSION))
     rows = list(csv.DictReader(base.MANIFEST.open()))
     subdirs = sorted({r["SUBDIRS"] for r in rows})
     remaining = [s for s in subdirs if not out_path(s).exists()]
