@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://weldops.example/schemas/annotation-interval.v2.json",
+  "title": "AnnotationInterval",
+  "description": "A defect interval marked by a named reviewer, stored on the clock of the stream the reviewer used. Never part of an episode (docs/DATA_CONTRACT.md section 7).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "annotation_id",
+    "annotation_set_id",
+    "source_kind",
+    "episode_id",
+    "defect_type",
+    "annotated_stream",
+    "t_start_stream_s",
+    "t_end_stream_s",
+    "start_uncertainty_s",
+    "end_uncertainty_s",
+    "confidence",
+    "review_status",
+    "annotator"
+  ],
+  "properties": {
+    "annotation_id": {
+      "type": "string"
+    },
+    "annotation_set_id": {
+      "type": "string"
+    },
+    "source_kind": {
+      "enum": [
+        "expert",
+        "expert_adjudicated",
+        "model_proposed"
+      ],
+      "description": "model_proposed intervals are never evaluated as ground truth"
+    },
+    "episode_id": {
+      "type": "string"
+    },
+    "defect_type": {
+      "type": "string"
+    },
+    "annotated_stream": {
+      "enum": [
+        "video",
+        "audio",
+        "sensors",
+        "post_weld_image"
+      ]
+    },
+    "t_start_stream_s": {
+      "type": "number"
+    },
+    "t_end_stream_s": {
+      "type": "number"
+    },
+    "start_uncertainty_s": {
+      "type": "number",
+      "minimum": 0
+    },
+    "end_uncertainty_s": {
+      "type": "number",
+      "minimum": 0
+    },
+    "confidence": {
+      "enum": [
+        1,
+        2,
+        3
+      ]
+    },
+    "review_status": {
+      "enum": [
+        "draft",
+        "reviewed",
+        "adjudicated"
+      ]
+    },
+    "annotator": {
+      "type": "string"
+    },
+    "reviewer": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "notes": {
+      "type": "string"
+    }
+  }
+}

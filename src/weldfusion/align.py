@@ -9,7 +9,7 @@ sensor rate is supplied.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 import cv2
 import numpy as np
@@ -27,6 +27,8 @@ class VideoInfo:
     width: int
     height: int
     brightness: np.ndarray  # mean grey level per frame, shape (frame_count,)
+    # indices of frames identical to the previous one at 96x60 (dropped/repeated-frame proxy)
+    duplicate_indices: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
 
     @property
     def duration_s(self) -> float:
@@ -45,12 +47,17 @@ def scan_video(path) -> VideoInfo:
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     brightness = []
+    duplicates, previous = [], None
     while True:
         ok, frame = cap.read()
         if not ok:
             break
-        small = cv2.resize(frame, (96, 60), interpolation=cv2.INTER_AREA)
-        brightness.append(float(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).mean()))
+        small = cv2.cvtColor(cv2.resize(frame, (96, 60), interpolation=cv2.INTER_AREA),
+                             cv2.COLOR_BGR2GRAY)
+        brightness.append(float(small.mean()))
+        if previous is not None and np.array_equal(small, previous):
+            duplicates.append(len(brightness) - 1)
+        previous = small
     cap.release()
     return VideoInfo(
         fps=fps,
@@ -58,6 +65,7 @@ def scan_video(path) -> VideoInfo:
         width=width,
         height=height,
         brightness=np.asarray(brightness, dtype=np.float64),
+        duplicate_indices=np.asarray(duplicates, dtype=int),
     )
 
 

@@ -73,6 +73,10 @@ or training features.
 
 ## Verification needed before a shared clock
 
+The per-weld clock maps that implement these checks, and the explanation of
+the 693 ms gap (31 fps headers on ~30 fps captures), are in
+[CLOCK_SYNC.md](CLOCK_SYNC.md).
+
 1. Inspect current, audio energy and image brightness around both arc
    boundaries. Mark the physical event with an interval of uncertainty,
    rather than assuming the screening threshold identifies the same moment

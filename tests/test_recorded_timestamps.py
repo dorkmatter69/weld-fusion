@@ -49,3 +49,39 @@ def test_manifest_joins_by_directory_and_is_not_a_sample(tmp_path):
     assert {s.extra["manifest"]["SPLIT"] for s in samples} == {"TRAIN", "TEST"}
     assert sum(s.is_defect is False for s in samples) == 1
     assert len({s.output_name(duplicate_stem=True) for s in samples}) == 2
+
+
+def test_non_increasing_recorded_times_can_be_dropped_and_are_counted(tmp_path):
+    path = tmp_path / "repeats.csv"
+    path.write_text(
+        "Date,Time,Primary Weld Current\n"
+        "4/1/2023,07:45:40.678,1\n"
+        "4/1/2023,07:45:40.778,2\n"
+        "4/1/2023,07:45:40.778,3\n"   # repeated reading: dropped
+        "4/1/2023,07:45:40.910,4\n"
+        "4/1/2023,07:45:40.10,5\n"    # earlier than the last kept row: dropped
+        "4/1/2023,07:45:41.095,6\n"
+    )
+    table = load_sensor_table(path, on_non_increasing="drop")
+    assert np.allclose(table.timestamps_s, [0, 0.1, 0.232, 0.417])
+    assert table.column("Primary Weld Current").tolist() == [1, 2, 4, 6]
+    assert table.timestamp_repair == {
+        "policy": "drop_rows_not_strictly_later_than_last_kept",
+        "rows_in": 6, "rows_dropped_repeated_time": 1,
+        "rows_dropped_earlier_time": 1, "rows_out": 4,
+    }
+    assert len(table) == 4
+
+
+def test_clean_recorded_times_report_no_repair(tmp_path):
+    path = tmp_path / "clean.csv"
+    path.write_text("Date,Time,Primary Weld Current\n"
+                    "4/1/2023,05:22:48.385,0\n4/1/2023,05:22:48.494,10\n")
+    assert load_sensor_table(path, on_non_increasing="drop").timestamp_repair is None
+
+
+def test_unknown_policy_is_refused(tmp_path):
+    path = tmp_path / "x.csv"
+    path.write_text("Date,Time,Primary Weld Current\n4/1/2023,05:22:48.385,0\n")
+    with pytest.raises(ValueError, match="on_non_increasing"):
+        load_sensor_table(path, on_non_increasing="sort")
