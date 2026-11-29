@@ -14,6 +14,8 @@ Usage (all outputs are create-only and private; keep them under ~/weldops-privat
     python -m weldfusion.contract timelines OUT_DIR/episodes.v2.0.0.jsonl CLOCKMAP_ROOT OUT_DIR
     python -m weldfusion.contract windows  OUT_DIR/episodes.v2.0.0.jsonl \
         OUT_DIR/timelines.v2.0.0.jsonl SAMPLE_ROOT OUT_DIR
+    python -m weldfusion.contract validate OUT_DIR/episodes.v2.0.0.jsonl OUT_DIR/splits.v2.0.0.jsonl.gz \
+        [--timelines T] [--windows W] [--inventory INVENTORY.json] [--sample-root SAMPLE_ROOT]
 
 Only numpy and the standard library are needed. Tables are written as Parquet
 when the output name ends in .parquet and pyarrow is installed, otherwise as
@@ -527,6 +529,187 @@ def coverage_report(rows: list[dict]) -> dict:
     return out
 
 
+# ---------------------------------------------------------------- invariant checks
+
+MIN_MEAN_COVERAGE = 0.8
+ALIGNED_STATUSES = ("candidate", "approved")
+_EXAMPLES = 5
+
+
+def _check(name: str, checked: int, failures: list[str], **extra) -> dict:
+    """One invariant's result. ``examples`` is capped; it may hold IDs, so keep it private."""
+    return {"name": name, "ok": not failures, "checked": checked, "failed": len(failures),
+            "examples": failures[:_EXAMPLES], **extra}
+
+
+def check_split_sessions(splits: list[dict], episodes: list[dict]) -> dict:
+    """Invariant 1: under ``session`` no session is in two groups; TRAIN is Good only.
+
+    The paper split is per weld by design, so sessions spanning its groups are counted,
+    not failed. A split row's session_id must equal its episode's session_id.
+    """
+    by_id = {e["episode_id"]: e for e in episodes}
+    failures, paper_spanning = [], 0
+    groups = defaultdict(list)
+    for r in splits:
+        groups[(r["protocol"], r["seed"])].append(r)
+    for (protocol, seed), rows in groups.items():
+        name = protocol if seed is None else f"{protocol}/seed{seed}"
+        sessions = defaultdict(set)
+        for r in rows:
+            sessions[r["session_id"]].add(r["split"])
+            e = by_id.get(r["episode_id"])
+            if e and e["source"]["session_id"] != r["session_id"]:
+                failures.append(f"{name}: {r['episode_id']} session_id differs from its episode")
+            if r["split"] == "TRAIN" and e and e["labels"]["category"].lower() != "good":
+                failures.append(f"{name}: defective {r['episode_id']} in TRAIN")
+        spanning = [s for s, g in sessions.items() if len(g) > 1]
+        if protocol == "session":
+            failures += [f"{name}: session {s} in {sorted(sessions[s])}" for s in spanning]
+        else:
+            paper_spanning = max(paper_spanning, len(spanning))
+    return _check("split_sessions_disjoint_and_train_good_only", len(splits), failures,
+                  split_versions=len(groups), paper_sessions_spanning_groups=paper_spanning)
+
+
+def check_references(episodes: list[dict], splits: list[dict], timelines: list[dict] | None = None,
+                     windows: list[dict] | None = None) -> dict:
+    """Invariant 2: no orphan episode_ids, and exactly one assignment per (protocol, seed)."""
+    ids = {e["episode_id"] for e in episodes}
+    failures = []
+    per_version = defaultdict(Counter)
+    for r in splits:
+        if r["episode_id"] not in ids:
+            failures.append(f"split row for unknown episode {r['episode_id']}")
+        per_version[(r["protocol"], r["seed"])][r["episode_id"]] += 1
+    for (protocol, seed), counts in per_version.items():
+        name = protocol if seed is None else f"{protocol}/seed{seed}"
+        failures += [f"{name}: {e} assigned {n} times" for e, n in counts.items() if n > 1]
+        failures += [f"{name}: {e} not assigned" for e in sorted(ids - set(counts))]
+    checked = len(splits)
+    if timelines is not None:
+        checked += len(timelines)
+        tl_eps = Counter(t["episode_id"] for t in timelines)
+        failures += [f"timeline for unknown episode {e}" for e in tl_eps if e not in ids]
+        failures += [f"{e} has {n} timelines" for e, n in tl_eps.items() if n > 1]
+    if windows is not None:
+        checked += len(windows)
+        tl_ids = {t["timeline_id"]: t["episode_id"] for t in timelines or []}
+        seen = set()
+        for w in windows:
+            key = (w["episode_id"], w["timeline_id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            if w["episode_id"] not in ids:
+                failures.append(f"window for unknown episode {w['episode_id']}")
+            elif timelines is not None and tl_ids.get(w["timeline_id"]) != w["episode_id"]:
+                failures.append(f"window timeline {w['timeline_id']} does not belong to {w['episode_id']}")
+    return _check("no_orphans_one_assignment_per_version", checked, failures)
+
+
+def check_sensor_clock(episodes: list[dict], timelines: list[dict], sample_root: str | Path) -> dict:
+    """Invariant 3: after repair, sensor times strictly increase, and the repair counts and
+    row count recorded in the clock map (copied into the timeline) match a fresh read."""
+    from .dataset import load_sensor_table
+
+    by_id = {e["episode_id"]: e for e in episodes}
+    failures, repaired, missing = [], 0, 0
+    for t in timelines:
+        path = Path(sample_root) / by_id[t["episode_id"]]["files"]["sensors"]["path"]
+        if not path.is_file():
+            missing += 1
+            continue
+        table = load_sensor_table(path, on_non_increasing="drop")
+        ts = table.timestamps_s
+        facts = t["stream_facts"].get("sensors") or {}
+        if ts is None or (len(ts) > 1 and np.any(np.diff(ts) <= 0)):
+            failures.append(f"{t['episode_id']}: sensor times not strictly increasing")
+        recorded = facts.get("timestamp_repair")
+        if recorded != table.timestamp_repair:
+            failures.append(f"{t['episode_id']}: recorded repair {recorded} != loader {table.timestamp_repair}")
+        if facts.get("rows") is not None and facts["rows"] != len(table):
+            failures.append(f"{t['episode_id']}: clock map rows {facts['rows']} != {len(table)}")
+        repaired += table.timestamp_repair is not None
+    return _check("sensor_times_increase_and_repairs_recorded", len(timelines) - missing, failures,
+                  welds_repaired=repaired, csv_not_found=missing)
+
+
+def check_windows(windows: list[dict], timelines: list[dict],
+                  min_mean_coverage: float = MIN_MEAN_COVERAGE) -> dict:
+    """Invariant 4: coverage in [0, 1]; per-modality mean coverage >= ``min_mean_coverage``;
+    a stream whose timeline status is not aligned is windowed stream-local only, with no
+    reference times, and an aligned stream is windowed on the reference clock."""
+    status = {t["timeline_id"]: {m: s["status"] for m, s in t["streams"].items()} for t in timelines}
+    failures = []
+    sums, counts = Counter(), Counter()
+    for w in windows:
+        c = w["coverage"]
+        if not (0.0 <= c <= 1.0):
+            failures.append(f"{w['window_id']}: coverage {c}")
+        sums[w["modality"]] += c
+        counts[w["modality"]] += 1
+        st = status.get(w["timeline_id"], {}).get(w["modality"])
+        aligned = st in ALIGNED_STATUSES
+        if not aligned and (w["clock"] != "stream_local" or w["t_start_ref_s"] is not None
+                            or w["alignment_status"] != "unmapped"):
+            failures.append(f"{w['window_id']}: {st} stream not flagged stream_local")
+        if aligned and w["clock"] != "reference":
+            failures.append(f"{w['window_id']}: aligned stream windowed on {w['clock']}")
+    means = {m: sums[m] / counts[m] for m in counts}
+    failures += [f"{m}: mean coverage {v:.3f} < {min_mean_coverage}" for m, v in means.items()
+                 if v < min_mean_coverage]
+    return _check("window_coverage_and_clock_flags", len(windows), failures,
+                  mean_coverage={m: round(v, 4) for m, v in sorted(means.items())},
+                  min_mean_coverage=min_mean_coverage)
+
+
+def check_file_hashes(episodes: list[dict], inventory: str | Path | dict,
+                      sample_root: str | Path | None = None) -> dict:
+    """Invariant 5: every file hash in the episodes equals the inventory used to build them
+    (and the inventory's own hash equals provenance). With ``sample_root``, local copies
+    found there are re-hashed too, so a silently changed file is caught."""
+    failures = []
+    if not isinstance(inventory, dict):
+        digest = _sha256_file(Path(inventory))
+        recorded = {e["provenance"].get("inventory_sha256") for e in episodes}
+        if recorded != {digest}:
+            failures.append(f"inventory sha256 {digest[:12]} not the one in provenance")
+        inventory = load_inventory(inventory)
+    checked, rehashed = 0, 0
+    for e in episodes:
+        refs = [e["files"][m] for m in MODALITIES] + list(e["files"].get("post_weld_images", []))
+        for ref in refs:
+            checked += 1
+            inv = inventory.get(ref["path"])
+            if inv is None:
+                failures.append(f"{ref['path']}: not in inventory")
+            elif (ref["sha256"], ref["bytes"]) != (inv["sha256"], inv["bytes"]):
+                failures.append(f"{ref['path']}: episode hash differs from inventory")
+            if sample_root is not None and inv is not None:
+                local = Path(sample_root) / ref["path"]
+                if local.is_file():
+                    rehashed += 1
+                    if _sha256_file(local) != inv["sha256"]:
+                        failures.append(f"{ref['path']}: local copy differs from inventory")
+    return _check("file_hashes_match_inventory", checked, failures, local_files_rehashed=rehashed)
+
+
+def validate_build(episodes: list[dict], splits: list[dict], *, timelines=None, windows=None,
+                   inventory=None, sample_root=None,
+                   min_mean_coverage: float = MIN_MEAN_COVERAGE) -> dict:
+    """Run every invariant that the given tables allow. ``ok`` is False if any fails."""
+    checks = [check_split_sessions(splits, episodes),
+              check_references(episodes, splits, timelines, windows)]
+    if timelines is not None and sample_root is not None:
+        checks.append(check_sensor_clock(episodes, timelines, sample_root))
+    if timelines is not None and windows is not None:
+        checks.append(check_windows(windows, timelines, min_mean_coverage))
+    if inventory is not None:
+        checks.append(check_file_hashes(episodes, inventory, sample_root))
+    return {"ok": all(c["ok"] for c in checks), "checks": checks}
+
+
 # ---------------------------------------------------------------- annotations (step 7)
 
 def annotation_to_ref(interval: dict, timeline: dict) -> tuple[float, float, float] | None:
@@ -644,6 +827,16 @@ def main(argv=None) -> int:
     p.add_argument("timelines", type=Path)
     p.add_argument("sample_root", type=Path, help="folder holding <session>/<stem>/<stem>.csv")
     p.add_argument("out_dir", type=Path)
+    p = sub.add_parser("validate", help="run the invariant checks; prints counts, exit 1 on failure")
+    p.add_argument("episodes", type=Path)
+    p.add_argument("splits", type=Path)
+    p.add_argument("--timelines", type=Path)
+    p.add_argument("--windows", type=Path)
+    p.add_argument("--inventory", type=Path)
+    p.add_argument("--sample-root", type=Path)
+    p.add_argument("--min-coverage", type=float, default=MIN_MEAN_COVERAGE)
+    p.add_argument("--show-examples", action="store_true",
+                   help="also print up to 5 failing items per check (may contain IDs)")
     args = parser.parse_args(argv)
     v = CONTRACT_VERSION
 
@@ -692,6 +885,18 @@ def main(argv=None) -> int:
         write_create_only(args.out_dir / f"windows.{spec}.v{v}.report.json", report)
         print(json.dumps(report, indent=2))
         return 0
+    if args.command == "validate":
+        report = validate_build(
+            read_table(args.episodes), read_table(args.splits),
+            timelines=read_table(args.timelines) if args.timelines else None,
+            windows=read_table(args.windows) if args.windows else None,
+            inventory=args.inventory, sample_root=args.sample_root,
+            min_mean_coverage=args.min_coverage)
+        for c in report["checks"]:
+            if not args.show_examples:
+                c.pop("examples")
+        print(json.dumps(report, indent=2))
+        return 0 if report["ok"] else 1
     return 2
 
 

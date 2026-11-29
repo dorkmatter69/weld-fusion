@@ -10,6 +10,9 @@
         $P/contract/episodes.v2.0.0.jsonl $P/contract/splits.v2.0.0.jsonl.gz \\
         $P/features/electrical-stats-v1 [--no-mlflow]
 
+``evaluate`` works on any feature set laid out the same way (weld.npz, window.npz,
+run.weld.json); E03b reuses it on ``audio-stats-v1`` with ``--experiment E03b``.
+
 Models: ``if_weld`` (one vector per weld, from its arc rows) and ``if_window``
 (windows inside the arc; a weld's score is the mean of its window scores).
 E00 (distance to the nearest Good TRAIN recipe) is computed on the same splits.
@@ -103,7 +106,7 @@ def recipe_matrix(episodes):
             for eid, v in raw.items()}
 
 
-def evaluate(episodes_path, splits_path, feature_dir, use_mlflow=True):
+def evaluate(episodes_path, splits_path, feature_dir, use_mlflow=True, experiment="E05"):
     episodes = {e["episode_id"]: e for e in read_jsonl(episodes_path)}
     category = {k: e["labels"]["category"] for k, e in episodes.items()}
     recipe = {k: e["recipe"]["recipe_id"] for k, e in episodes.items()}
@@ -151,7 +154,7 @@ def evaluate(episodes_path, splits_path, feature_dir, use_mlflow=True):
     (feature_dir / "e05_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print_summary(summary)
     if use_mlflow:
-        log_mlflow(results, feature_dir, episodes_path)
+        log_mlflow(results, feature_dir, episodes_path, experiment)
     return summary
 
 
@@ -170,13 +173,14 @@ def print_summary(summary):
             print(f"{k:40s}{models['if_weld'][k][0]:>22.1f}")
 
 
-def log_mlflow(results, feature_dir, episodes_path):
-    params = {"feature_set_id": ef.FEATURE_SET_ID, "models": ",".join(MODELS),
+def log_mlflow(results, feature_dir, episodes_path, experiment="E05"):
+    feature_set = json.loads((feature_dir / "run.weld.json").read_text())["feature_set_id"]
+    params = {"feature_set_id": feature_set, "models": ",".join(MODELS),
               "isolation_forest_n_estimators": 300, "threshold": "VALIDATION Good q0.95",
               "weld_features": str(feature_dir / "weld.npz"),
               "weld_features_sha256": tracking.sha256(feature_dir / "weld.npz"),
               "window_features_sha256": tracking.sha256(feature_dir / "window.npz")}
-    with tracking.experiment_run("E05", "electrical-stats-v1-isolation-forest", compute="mac",
+    with tracking.experiment_run(experiment, f"{feature_set}-isolation-forest", compute="mac",
                                  manifest=episodes_path, params=params,
                                  command="scripts/e05_electrical_baseline.py evaluate") as mlflow:
         if mlflow is None:
@@ -200,11 +204,14 @@ def main(argv=None):
     for a in ("episodes", "splits", "feature_dir"):
         e.add_argument(a, type=Path)
     e.add_argument("--no-mlflow", action="store_true")
+    e.add_argument("--experiment", default="E05",
+                   help="MLflow experiment ID; the evaluation works on any feature set with weld.npz/window.npz")
     args = parser.parse_args(argv)
     if args.command == "features":
         build_features(args.episodes, args.windows, args.sample_root, args.out_dir)
     else:
-        evaluate(args.episodes, args.splits, args.feature_dir, use_mlflow=not args.no_mlflow)
+        evaluate(args.episodes, args.splits, args.feature_dir, use_mlflow=not args.no_mlflow,
+                 experiment=args.experiment)
     return 0
 
 

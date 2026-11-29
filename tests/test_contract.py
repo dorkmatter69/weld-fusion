@@ -231,3 +231,136 @@ def test_schemas_accept_built_objects(tmp_path):
     split_schema = json.loads((root / "split-assignment.schema.json").read_text())
     for row in splits:
         jsonschema.validate(row, split_schema)
+
+
+# ---------------------------------------------------------------- invariant checks
+
+def _small_build(tmp_path):
+    rows, keys = [], []
+    for s in range(6):
+        for w in range(3):
+            rows.append(_row("Good", f"good{s}", f"g{s}{w}-00", "TRAIN" if s < 4 else "TEST"))
+            keys.append(f"good{s}/g{s}{w}-00")
+    for s in range(4):
+        for w in range(3):
+            rows.append(_row("Spatter", f"sp{s}", f"p{s}{w}-09", "TEST", 300))
+            keys.append(f"sp{s}/p{s}{w}-09")
+    m = _manifest(tmp_path, rows)
+    inv = _inventory(keys)
+    eps = contract.build_episodes(m, inv)
+    return eps, contract.build_split_assignments(m, eps), inv
+
+
+def _failed(report, name):
+    return next(c for c in report["checks"] if c["name"] == name)
+
+
+def test_invariants_pass_on_a_consistent_build(tmp_path):
+    eps, splits, inv = _small_build(tmp_path)
+    report = contract.validate_build(eps, splits, inventory=inv)
+    assert report["ok"], [c for c in report["checks"] if not c["ok"]]
+    sessions = _failed(report, "split_sessions_disjoint_and_train_good_only")
+    assert sessions["split_versions"] == 7 and sessions["paper_sessions_spanning_groups"] == 0
+
+
+def test_session_spanning_groups_and_defects_in_train_fail(tmp_path):
+    eps, splits, _ = _small_build(tmp_path)
+    s0 = [dict(r) for r in splits if r["protocol"] == "session" and r["seed"] == 0]
+    good = [r for r in s0 if r["session_id"] == "good0"]
+    good[0]["split"] = "TEST" if good[1]["split"] != "TEST" else "VALIDATION"
+    next(r for r in s0 if r["session_id"] == "sp0")["split"] = "TRAIN"
+    c = contract.check_split_sessions(s0, eps)
+    # good0 spans two groups; the sp0 weld is a defect in TRAIN and also splits sp0.
+    assert not c["ok"] and c["failed"] == 3
+    # The paper split is per weld by design: spanning is counted, not failed.
+    paper = [dict(r) for r in splits if r["protocol"] == "paper"]
+    paper[0]["split"] = "VALIDATION"
+    c = contract.check_split_sessions(paper, eps)
+    assert c["ok"] and c["paper_sessions_spanning_groups"] == 1
+
+
+def test_orphans_and_double_assignments_fail(tmp_path):
+    eps, splits, _ = _small_build(tmp_path)
+    paper = [r for r in splits if r["protocol"] == "paper"]
+    bad = paper + [dict(paper[0]), {**paper[1], "episode_id": "intel-ghost"}]
+    bad.remove(paper[2])
+    c = contract.check_references(eps, bad)
+    assert not c["ok"]
+    text = " ".join(c["examples"])
+    assert "assigned 2 times" in text and "unknown episode" in text and "not assigned" in text
+    timelines = [{"episode_id": "intel-ghost", "timeline_id": "intel-ghost:tl-1"}]
+    windows = [{"episode_id": eps[0]["episode_id"], "timeline_id": "intel-ghost:tl-1"}]
+    c = contract.check_references(eps, paper, timelines, windows)
+    assert c["failed"] == 2
+
+
+def _windows_for(audio_status="rejected"):
+    t = contract.timeline_from_clock_map(_clock_map(audio_status=audio_status), "ep", "a" * 64, "m")
+    rows = contract.build_windows(t, contract.stream_sample_times(t, np.arange(91) * 0.1))
+    return t, rows
+
+
+def test_window_check_accepts_built_windows_and_flags_mislabelled_clocks():
+    t, rows = _windows_for()
+    c = contract.check_windows(rows, [t], min_mean_coverage=0.5)
+    assert c["ok"], c["examples"]
+    assert set(c["mean_coverage"]) == {"sensors", "video", "audio"}
+    audio = next(r for r in rows if r["modality"] == "audio")
+    broken = [dict(r) for r in rows]
+    i = rows.index(audio)
+    broken[i].update(clock="reference", t_start_ref_s=0.0, alignment_status="rejected")
+    broken[0]["coverage"] = 1.5
+    c = contract.check_windows(broken, [t], min_mean_coverage=0.5)
+    assert not c["ok"] and c["failed"] == 2
+
+
+def test_window_check_enforces_mean_coverage_floor():
+    t, rows = _windows_for(audio_status="candidate")
+    starved = [dict(r, coverage=0.1) if r["modality"] == "video" else r for r in rows]
+    c = contract.check_windows(starved, [t], min_mean_coverage=0.8)
+    assert not c["ok"] and any("video: mean coverage" in e for e in c["examples"])
+
+
+def test_sensor_clock_check_reads_repairs_and_compares_with_timeline(tmp_path):
+    folder = tmp_path / "s1" / "a-00"
+    folder.mkdir(parents=True)
+    (folder / "a-00.csv").write_text(
+        "Date,Time,Primary Weld Current\n"
+        "4/1/2023,05:22:48.100,1\n4/1/2023,05:22:48.200,2\n"
+        "4/1/2023,05:22:48.200,3\n4/1/2023,05:22:48.300,4\n")
+    eps = [{"episode_id": "ep", "files": {"sensors": {"path": "s1/a-00/a-00.csv"}}}]
+    repair = {"policy": "drop_rows_not_strictly_later_than_last_kept", "rows_in": 4,
+              "rows_dropped_repeated_time": 1, "rows_dropped_earlier_time": 0, "rows_out": 3}
+    good = [{"episode_id": "ep", "stream_facts": {"sensors": {"rows": 3, "timestamp_repair": repair}}}]
+    c = contract.check_sensor_clock(eps, good, tmp_path)
+    assert c["ok"] and c["welds_repaired"] == 1
+    stale = [{"episode_id": "ep", "stream_facts": {"sensors": {"rows": 4, "timestamp_repair": None}}}]
+    c = contract.check_sensor_clock(eps, stale, tmp_path)
+    assert not c["ok"] and c["failed"] == 2
+
+
+def test_file_hash_check_catches_changed_inventory_and_local_files(tmp_path):
+    eps, _, inv = _small_build(tmp_path)
+    assert contract.check_file_hashes(eps, inv)["ok"]
+    changed = {k: dict(v) for k, v in inv.items()}
+    first = eps[0]["files"]["sensors"]["path"]
+    changed[first]["sha256"] = "1" * 64
+    c = contract.check_file_hashes(eps, changed)
+    assert not c["ok"] and c["failed"] == 1
+    # A local copy whose bytes differ from the inventory hash is caught as well.
+    root = tmp_path / "local"
+    (root / first).parent.mkdir(parents=True)
+    (root / first).write_text("not the original")
+    c = contract.check_file_hashes(eps, inv, root)
+    assert c["local_files_rehashed"] == 1 and c["failed"] == 1
+
+
+def test_inventory_file_must_match_provenance(tmp_path):
+    eps, _, inv = _small_build(tmp_path)
+    path = tmp_path / "inventory.json"
+    path.write_text(json.dumps({"members": [
+        {"archive_path": contract.INVENTORY_PREFIX + k, "sha256": v["sha256"], "size_bytes": v["bytes"]}
+        for k, v in inv.items()]}))
+    eps = [dict(e, provenance={**e["provenance"], "inventory_sha256": "0" * 64}) for e in eps]
+    c = contract.check_file_hashes(eps, path)
+    assert not c["ok"] and "provenance" in c["examples"][0]
