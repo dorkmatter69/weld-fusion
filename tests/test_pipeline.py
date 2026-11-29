@@ -36,8 +36,8 @@ def test_sensor_table_drops_bookkeeping_columns(tmp_path):
     p = tmp_path / "x.csv"
     p.write_text(
         "Date,Time,Primary Weld Current ,Remarks ,Secondary Weld Voltage\n"
-        "01/01/24,10:00:00,180.5,ok,24.1\n"
-        "01/01/24,10:00:01,181.0,,24.3\n"
+        "01/01/2024,10:00:00,180.5,ok,24.1\n"
+        "01/01/2024,10:00:01,181.0,,24.3\n"
     )
     t = load_sensor_table(p)
     assert t.columns == ["Primary Weld Current", "Secondary Weld Voltage"]
