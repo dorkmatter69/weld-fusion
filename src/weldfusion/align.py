@@ -1,15 +1,15 @@
 """Put video, sensor and audio streams on one timeline and check the fit.
 
-Time zero is the first video frame. The sensor CSVs in Intel's published
-samples carry no timestamps, so sensor rows are spread uniformly over the
-video duration (the same assumption Intel's own simulator makes) unless a
-sensor rate is given. The arc-on interval is then detected independently in
-each stream so the assumption can be checked instead of trusted.
+Video time zero is the first frame. When Date and Time are present in the
+sensor CSV, readings use measured intervals relative to the first sensor row.
+The absolute offset between the camera and sensor clocks is not known. For
+samples without timestamps, rows are spread over video duration unless a
+sensor rate is supplied.
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 import cv2
 import numpy as np
@@ -27,6 +27,8 @@ class VideoInfo:
     width: int
     height: int
     brightness: np.ndarray  # mean grey level per frame, shape (frame_count,)
+    # indices of frames identical to the previous one at 96x60 (dropped/repeated-frame proxy)
+    duplicate_indices: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))
 
     @property
     def duration_s(self) -> float:
@@ -45,12 +47,17 @@ def scan_video(path) -> VideoInfo:
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     brightness = []
+    duplicates, previous = [], None
     while True:
         ok, frame = cap.read()
         if not ok:
             break
-        small = cv2.resize(frame, (96, 60), interpolation=cv2.INTER_AREA)
-        brightness.append(float(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).mean()))
+        small = cv2.cvtColor(cv2.resize(frame, (96, 60), interpolation=cv2.INTER_AREA),
+                             cv2.COLOR_BGR2GRAY)
+        brightness.append(float(small.mean()))
+        if previous is not None and np.array_equal(small, previous):
+            duplicates.append(len(brightness) - 1)
+        previous = small
     cap.release()
     return VideoInfo(
         fps=fps,
@@ -58,6 +65,7 @@ def scan_video(path) -> VideoInfo:
         width=width,
         height=height,
         brightness=np.asarray(brightness, dtype=np.float64),
+        duplicate_indices=np.asarray(duplicates, dtype=int),
     )
 
 
@@ -82,7 +90,7 @@ class Alignment:
     video_duration_s: float
     sensor_rows: int
     sensor_rate_hz: float
-    sensor_rate_source: str  # "uniform_over_video" or "given"
+    sensor_rate_source: str  # "csv_date_time", "uniform_over_video", or "given"
     arc_on_sensor_s: tuple[float, float] | None
     arc_on_video_s: tuple[float, float] | None
     arc_on_audio_s: tuple[float, float] | None
@@ -97,6 +105,13 @@ def sensor_times_s(rows: int, rate_hz: float) -> np.ndarray:
     return np.arange(rows) / rate_hz
 
 
+def aligned_sensor_times(sensors: SensorTable, rate_hz: float, source: str) -> np.ndarray:
+    if source == "csv_date_time":
+        assert sensors.timestamps_s is not None
+        return sensors.timestamps_s
+    return sensor_times_s(len(sensors), rate_hz)
+
+
 def build_alignment(
     video: VideoInfo,
     sensors: SensorTable | None,
@@ -107,6 +122,9 @@ def build_alignment(
     rows = len(sensors) if sensors is not None else 0
     if sensor_rate_hz:
         rate, source = float(sensor_rate_hz), "given"
+    elif sensors is not None and sensors.timestamps_s is not None and rows > 1:
+        span = float(sensors.timestamps_s[-1] - sensors.timestamps_s[0])
+        rate, source = (rows - 1) / span, "csv_date_time"
     elif rows and video.duration_s > 0:
         rate, source = rows / video.duration_s, "uniform_over_video"
     else:
@@ -115,7 +133,7 @@ def build_alignment(
     arc_sensor = None
     if sensors is not None and rows and rate > 0 and CURRENT_COLUMN in sensors.columns:
         arc_sensor = active_interval(
-            sensors.column(CURRENT_COLUMN), sensor_times_s(rows, rate)
+            sensors.column(CURRENT_COLUMN), aligned_sensor_times(sensors, rate, source)
         )
     arc_video = active_interval(video.brightness, video.frame_times_s())
     arc_audio = None

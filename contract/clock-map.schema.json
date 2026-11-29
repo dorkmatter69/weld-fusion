@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://weldops.example/schemas/clock-map.v1.json",
+  "title": "ClockMap v1",
+  "description": "Per-weld maps from each stream's file-relative clock to the sensor CSV clock: t_sensor = scale * t_stream + offset_s.",
+  "type": "object",
+  "required": ["clock_map_version", "method_version", "episode_id", "reference", "inputs", "streams", "tests", "clock_alignment_verified", "review"],
+  "properties": {
+    "clock_map_version": {"const": "1.0.0"},
+    "method_version": {"type": "string", "minLength": 1},
+    "episode_id": {"type": "string", "minLength": 1},
+    "reference": {"const": "sensor_csv"},
+    "inputs": {
+      "type": "object",
+      "required": ["sensors", "video", "audio"],
+      "additionalProperties": {"type": "object", "required": ["file", "sha256"], "properties": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}}
+    },
+    "streams": {
+      "type": "object",
+      "required": ["sensors", "video", "audio"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["boundaries", "model", "status", "reasons"],
+        "properties": {
+          "scale": {"type": "number", "exclusiveMinimum": 0},
+          "offset_s": {"type": "number"},
+          "status": {"enum": ["candidate", "rejected", "approved"]},
+          "reasons": {"type": "array", "items": {"type": "string"}},
+          "holdout": {"type": "array", "items": {"type": "object", "required": ["id", "midpoint_residual_s", "residual_interval_s"]}}
+        }
+      }
+    },
+    "tests": {"type": "object", "required": ["arc_on", "arc_off", "drift", "frame_accuracy", "audio_accuracy", "residuals"]},
+    "clock_alignment_verified": {"const": false},
+    "review": {"const": null}
+  }
+}

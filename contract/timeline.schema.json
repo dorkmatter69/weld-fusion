@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://weldops.example/schemas/timeline.v2.json",
+  "title": "Timeline",
+  "description": "Places each stream of one episode on the sensor-CSV reference clock: t_ref = scale * t_stream + offset_s. Wraps a clock map (clock-map.schema.json) and its review (docs/DATA_CONTRACT.md section 3).",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "timeline_id",
+    "episode_id",
+    "reference",
+    "clock_map_uri",
+    "clock_map_sha256",
+    "review_bound_to_map",
+    "status",
+    "stream_facts",
+    "streams"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "2.0.0"
+    },
+    "timeline_id": {
+      "type": "string",
+      "pattern": ":tl-[0-9a-f]{8}$"
+    },
+    "episode_id": {
+      "type": "string"
+    },
+    "reference": {
+      "const": "sensor_csv"
+    },
+    "clock_map_uri": {
+      "type": "string"
+    },
+    "clock_map_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "review_uri": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "review_decision": {
+      "enum": [
+        "approved",
+        "rejected",
+        null
+      ]
+    },
+    "review_bound_to_map": {
+      "type": "boolean"
+    },
+    "status": {
+      "enum": [
+        "candidate",
+        "partial",
+        "rejected",
+        "approved"
+      ]
+    },
+    "stream_facts": {
+      "type": "object"
+    },
+    "streams": {
+      "type": "object",
+      "required": [
+        "sensors",
+        "video",
+        "audio"
+      ],
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "status",
+          "scale",
+          "offset_s",
+          "offset_interval_s",
+          "alignment_uncertainty_s",
+          "capture_span_ref_s",
+          "arc_evidence_stream_s"
+        ],
+        "properties": {
+          "status": {
+            "enum": [
+              "candidate",
+              "rejected",
+              "approved"
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scale": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "offset_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "offset_interval_s": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "drift": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "latency": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "value_s",
+                  "identifiable"
+                ],
+                "properties": {
+                  "value_s": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "identifiable": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            ]
+          },
+          "holdout_residuals": {
+            "type": "array"
+          },
+          "alignment_uncertainty_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "stream_duration_s": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "capture_span_ref_s": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "capture_span_approximate": {
+            "type": "boolean"
+          },
+          "arc_evidence_stream_s": {
+            "type": "object",
+            "description": "Detections with [earliest, latest] intervals. Evidence for fitting, never event labels."
+          }
+        }
+      }
+    }
+  }
+}

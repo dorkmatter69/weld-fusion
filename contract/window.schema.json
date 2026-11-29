@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://weldops.example/schemas/window.v2.json",
+  "title": "Window row (one per window x modality)",
+  "description": "Which native samples of one modality fall in one window. Nothing is resampled; empty windows are kept with a missing_reason (docs/DATA_CONTRACT.md section 4).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "window_id",
+    "episode_id",
+    "timeline_id",
+    "window_spec_id",
+    "k",
+    "modality",
+    "clock",
+    "t_start_ref_s",
+    "t_end_ref_s",
+    "t_start_stream_s",
+    "t_end_stream_s",
+    "native_rate_hz",
+    "first_index",
+    "end_index",
+    "n_expected",
+    "n_observed",
+    "coverage",
+    "missing_reason",
+    "alignment_status",
+    "alignment_uncertainty_s",
+    "region_hint"
+  ],
+  "properties": {
+    "window_id": {
+      "type": "string",
+      "pattern": ":w\\d+-h\\d+:[+-]\\d{4,}$"
+    },
+    "episode_id": {
+      "type": "string"
+    },
+    "timeline_id": {
+      "type": "string"
+    },
+    "window_spec_id": {
+      "type": "string"
+    },
+    "k": {
+      "type": "integer"
+    },
+    "modality": {
+      "enum": [
+        "sensors",
+        "video",
+        "audio"
+      ]
+    },
+    "clock": {
+      "enum": [
+        "reference",
+        "stream_local"
+      ]
+    },
+    "t_start_ref_s": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "t_end_ref_s": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "t_start_stream_s": {
+      "type": "number"
+    },
+    "t_end_stream_s": {
+      "type": "number"
+    },
+    "native_rate_hz": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "first_index": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "end_index": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "n_expected": {
+      "type": "number",
+      "minimum": 0
+    },
+    "n_observed": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "coverage": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "missing_reason": {
+      "enum": [
+        null,
+        "outside_capture",
+        "partial_capture",
+        "sensor_gap",
+        "duplicate_frames",
+        "decode_error"
+      ]
+    },
+    "alignment_status": {
+      "enum": [
+        "candidate",
+        "approved",
+        "unmapped"
+      ]
+    },
+    "alignment_uncertainty_s": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "region_hint": {
+      "enum": [
+        null,
+        "pre_arc",
+        "arc",
+        "boundary",
+        "post_arc"
+      ],
+      "description": "From candidate arc detections. For sampling and plots only, never a label."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "clock": {
+            "const": "reference"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "t_start_ref_s": {
+            "type": "number"
+          },
+          "t_end_ref_s": {
+            "type": "number"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "t_start_ref_s": {
+            "type": "null"
+          },
+          "alignment_status": {
+            "const": "unmapped"
+          }
+        }
+      }
+    }
+  ]
+}
